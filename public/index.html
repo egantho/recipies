@@ -665,18 +665,12 @@
       <button class="btn-quiet" id="skipFetchBtn" type="button" style="margin-top:0.6rem;">Hoppa över länken, fyll i för hand</button>
 
       <div class="google-search-block">
-        <p class="hint" style="margin-top:0;"><strong>Hittar du ingen länk än?</strong> Sök recept på Google:</p>
+        <p class="hint" style="margin-top:0;">Sök recept på Google:</p>
         <div class="field-row">
           <input type="text" id="googleSearchInput" placeholder="t.ex. kanelbullar med kardemumma">
           <button class="btn-outline" id="googleSearchBtn" type="button">Sök på Google</button>
         </div>
-        <p class="hint" style="margin-top:0.4rem;">Öppnas i en ny flik. Klistra sedan in länken till receptet du hittar ovan och klicka Hämta.</p>
-
-        <p class="hint" style="margin-top:0.9rem;"><strong>Fungerar inte Hämta på den länken?</strong> Vissa sajter (t.ex. ICA.se) blockerar att appen hämtar sidan åt dig. Gå i så fall till fliken där du redan har receptet öppet och klicka på bokmärket nedan istället – då läser appen in receptet direkt därifrån, utan att gå via appens server.</p>
-        <p style="margin:0.5rem 0;">
-          <a href="#" id="bookmarkletLink" class="btn-outline" style="display:inline-block; text-decoration:none;" onclick="return false;">📥 Importera till Receptlådan</a>
-        </p>
-        <p class="hint" style="margin-top:0.2rem;">Bokmärket behöver bara läggas till en gång: dra knappen till bokmärkesfältet i webbläsaren. Går det inte att dra? Högerklicka den, kopiera länken, och lägg till den som bokmärke för hand.</p>
+        <p class="hint" style="margin-top:0.4rem;">Öppnas i en ny flik. Klistra sedan in länken till receptet du hittar ovan.</p>
       </div>
     </div>
 
@@ -929,13 +923,7 @@ auth.onAuthStateChanged(user => {
     subscribeToPrefs();
     subscribeToPlans();
     subscribeToShoppingLists();
-    if(pendingBookmarkletImport){
-      const pending = pendingBookmarkletImport;
-      pendingBookmarkletImport = null;
-      runBookmarkletImport(pending.html, pending.url);
-    } else {
-      showView("list");
-    }
+    showView("list");
   } else {
     currentUser = null;
     ownedRecipes = [];
@@ -3039,117 +3027,6 @@ function splitDescriptionIntoIngredientsAndText(description){
   };
 }
 
-// Shared by both the normal "hämta från länk"-flödet (HTML hämtad via proxyn)
-// och bokmärklet-importen (HTML hämtad direkt i användarens egen flik, t.ex.
-// för sajter som ICA.se som blockerar serverhämtningar). Samma JSON-LD- och
-// picker-logik används oavsett var HTML-strängen kom ifrån.
-async function applyRecipeHtml(html, url, statusEl){
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  fetchedSourceUrl = url;
-
-  const recipe = findRecipeInJsonLd(doc, url);
-
-  if(recipe && (recipe.title || recipe.ingredients.length || recipe.instructions)){
-    document.getElementById("fTitle").value = recipe.title || (doc.querySelector("title")?.textContent.trim() || "");
-    setCategoryFieldValue(recipe.category || "");
-    document.getElementById("fPortions").value = recipe.portions || "";
-    document.getElementById("fIngredients").value = recipe.ingredients.join("\n");
-    document.getElementById("fInstructions").value = recipe.instructions || recipe.description || "";
-
-    if(recipe.image){
-      statusEl.innerHTML = "<span class=\"loader\"></span>Hittade recept, hämtar bild…";
-      try{
-        const blob = await fetchBlobViaProxy(recipe.image);
-        chosenImageDataUrl = await toResizedDataUrl(blob, 900);
-        showImagePreview(chosenImageDataUrl);
-      }catch(e){
-        document.getElementById("fImageUrl").value = recipe.image;
-      }
-    }
-    statusEl.textContent = "Recept hittat automatiskt. Kolla igenom och redigera vid behov innan du sparar.";
-    statusEl.className = "status-line ok";
-  } else {
-    const pickerResult = buildPicker(doc, url);
-    if(pickerResult.blockCount === 0){
-      statusEl.className = "status-line err";
-      statusEl.textContent = "Kan inte hämta receptinnehållet på sidan. Vill du ändå spara det här receptet kan du fylla i det för hand.";
-    } else {
-      statusEl.innerHTML = "Hittade ingen strukturerad receptdata. Peka ut det du vill spara nedan.<br>Saknas receptdata kan du fylla i receptet för hand istället.";
-      statusEl.className = "status-line ok";
-    }
-  }
-}
-
-/* ---------- Bokmärklet-import (kringgår Akamai/CORS genom att köras i användarens egen flik) ---------- */
-(function setupBookmarkletImport(){
-  const APP_ORIGIN = location.origin;
-
-  // Koden nedan körs INTE här – den packas ihop till en javascript:-länk
-  // som webbläsaren kör på receptsidan när användaren klickar på bokmärket.
-  function bookmarkletSource(appOrigin){
-    try{
-      var html = document.documentElement.outerHTML;
-      var pageUrl = location.href;
-      var win = window.open(appOrigin + "/#import", "receptladan_import");
-      if(!win){
-        alert("Kunde inte öppna Receptlådan. Tillåt popup-fönster för den här sidan och försök igen.");
-        return;
-      }
-      var tries = 0;
-      var timer = setInterval(function(){
-        tries++;
-        try{ win.postMessage({ type: "receptladan-import", html: html, url: pageUrl }, appOrigin); }catch(e){}
-        if(tries > 60) clearInterval(timer);
-      }, 250);
-      window.addEventListener("message", function(e){
-        if(e.data && e.data.type === "receptladan-import-ack"){
-          clearInterval(timer);
-        }
-      });
-    }catch(err){
-      alert("Receptlådan-importen stötte på ett fel: " + (err && err.message ? err.message : err));
-    }
-  }
-
-  const code = "(" + bookmarkletSource.toString() + ")(" + JSON.stringify(APP_ORIGIN) + ");";
-  const link = document.getElementById("bookmarkletLink");
-  if(link){
-    link.href = "javascript:" + encodeURIComponent(code);
-  }
-
-  window.addEventListener("message", async (e) => {
-    if(e.origin === APP_ORIGIN) return; // ignorera egna meddelanden
-    if(!e.data || e.data.type !== "receptladan-import" || typeof e.data.html !== "string") return;
-
-    try{ e.source.postMessage({ type: "receptladan-import-ack" }, e.origin); }catch(err){}
-
-    if(!currentUser){
-      // Vänta in inloggning innan vi försöker fylla i formuläret.
-      pendingBookmarkletImport = { html: e.data.html, url: e.data.url };
-      return;
-    }
-    runBookmarkletImport(e.data.html, e.data.url);
-  });
-})();
-
-let pendingBookmarkletImport = null;
-
-function runBookmarkletImport(html, url){
-  resetAddView();
-  showView("add");
-  document.getElementById("urlInput").value = url || "";
-  const statusEl = document.getElementById("fetchStatus");
-  statusEl.innerHTML = "<span class=\"loader\"></span>Läser in receptet från din flik…";
-  statusEl.className = "status-line ok";
-  document.getElementById("fetchGenericHint").hidden = true;
-  document.getElementById("pickerPanel").hidden = true;
-  applyRecipeHtml(html, url || "", statusEl).catch(err => {
-    console.error(err);
-    statusEl.textContent = "Kunde inte tolka sidan (" + err.message + "). Fyll i för hand nedan.";
-    statusEl.className = "status-line err";
-  });
-}
-
 document.getElementById("fetchBtn").addEventListener("click", async () => {
   const url = document.getElementById("urlInput").value.trim();
   const statusEl = document.getElementById("fetchStatus");
@@ -3203,7 +3080,40 @@ document.getElementById("fetchBtn").addEventListener("click", async () => {
 
   try{
     const html = await fetchTextViaProxy(url);
-    await applyRecipeHtml(html, url, statusEl);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    fetchedSourceUrl = url;
+
+    const recipe = findRecipeInJsonLd(doc, url);
+
+    if(recipe && (recipe.title || recipe.ingredients.length || recipe.instructions)){
+      document.getElementById("fTitle").value = recipe.title || (doc.querySelector("title")?.textContent.trim() || "");
+      setCategoryFieldValue(recipe.category || "");
+      document.getElementById("fPortions").value = recipe.portions || "";
+      document.getElementById("fIngredients").value = recipe.ingredients.join("\n");
+      document.getElementById("fInstructions").value = recipe.instructions || recipe.description || "";
+
+      if(recipe.image){
+        statusEl.innerHTML = "<span class=\"loader\"></span>Hittade recept, hämtar bild…";
+        try{
+          const blob = await fetchBlobViaProxy(recipe.image);
+          chosenImageDataUrl = await toResizedDataUrl(blob, 900);
+          showImagePreview(chosenImageDataUrl);
+        }catch(e){
+          document.getElementById("fImageUrl").value = recipe.image;
+        }
+      }
+      statusEl.textContent = "Recept hittat automatiskt. Kolla igenom och redigera vid behov innan du sparar.";
+      statusEl.className = "status-line ok";
+    } else {
+      const pickerResult = buildPicker(doc, url);
+      if(pickerResult.blockCount === 0){
+        statusEl.className = "status-line err";
+        statusEl.textContent = "Kan inte hämta receptinnehållet på sidan. Vill du ändå spara det här receptet kan du fylla i det för hand.";
+      } else {
+        statusEl.innerHTML = "Hittade ingen strukturerad receptdata. Peka ut det du vill spara nedan.<br>Saknas receptdata kan du fylla i receptet för hand istället.";
+        statusEl.className = "status-line ok";
+      }
+    }
   }catch(err){
     console.error(err);
     statusEl.textContent = "Kunde inte hämta sidan automatiskt (" + err.message + "). Fyll i för hand nedan, eller klistra in text direkt.";
